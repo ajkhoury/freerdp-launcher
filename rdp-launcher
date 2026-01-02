@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Extract a value from args like /u:foo, /d:BAR, /v:host, /t:"Title"
+get_opt_value() {
+  local key="$1"; shift
+  local a v
+  for a in "$@"; do
+    case "$a" in
+      "${key}:"*)
+        v="${a#${key}:}"
+        # strip surrounding single/double quotes if present
+        v="${v%\"}"; v="${v#\"}"
+        v="${v%\'}"; v="${v#\'}"
+        printf '%s' "$v"
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+# Check if args already contain an option like /from-stdin or /from-stdin:force
+has_opt_prefix() {
+  local prefix="$1"; shift
+  local a
+  for a in "$@"; do
+    case "$a" in
+      "${prefix}"* ) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# Check if args are provided; if not, throw an error
+ARGS=("$@")
+if [ "${#ARGS[@]}" -eq 0 ]; then
+  echo "Usage: $0 [xfreerdp options]" >&2
+  exit 1
+fi
+
+USER_OPT="$(get_opt_value /u "${ARGS[@]}" || true)"
+DOMAIN_OPT="$(get_opt_value /d "${ARGS[@]}" || true)"
+HOST_OPT="$(get_opt_value /v "${ARGS[@]}" || true)"
+TITLE_OPT="$(get_opt_value /t "${ARGS[@]}" || true)"
+
+# Construct prompt for password
+TITLE="${TITLE_OPT:-FreeRDP}"
+PROMPT="Enter password"
+if [ -n "$USER_OPT" ] && [ -n "$DOMAIN_OPT" ]; then
+  PROMPT+=" for $USER_OPT ($DOMAIN_OPT)"
+elif [ -n "$USER_OPT" ]; then
+  PROMPT+=" for $USER_OPT"
+fi
+if [ -n "$HOST_OPT" ]; then
+  PROMPT+=" @ $HOST_OPT"
+fi
+PROMPT+=":"
+
+# GUI password prompt
+if command -v zenity >/dev/null 2>&1; then
+  PASS="$(zenity --password --title="$TITLE" --text="$PROMPT")" || exit 0
+elif command -v kdialog >/dev/null 2>&1; then
+  PASS="$(kdialog --title "$TITLE" --password "$PROMPT")" || exit 0
+elif command -v systemd-ask-password >/dev/null 2>&1; then
+  PASS="$(systemd-ask-password "$PROMPT")" || exit 0
+else
+  echo "No GUI prompt tool found. Install 'zenity' (GNOME) or 'kdialog' (KDE)." >&2
+  exit 1
+fi
+
+# Ensure /from-stdin:force is present (unless caller already supplied /from-stdin...)
+if ! has_opt_prefix /from-stdin "${ARGS[@]}"; then
+  ARGS+=(/from-stdin:force)
+fi
+
+# Launch detached
+printf '%s\n' "$PASS" | setsid -f xfreerdp3 "${ARGS[@]}" >/dev/null 2>&1
+
+unset PASS
+exit 0
